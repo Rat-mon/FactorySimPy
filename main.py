@@ -1,7 +1,9 @@
 import csv
 from pathlib import Path
+
 import subprocess
 import sys
+
 
 from segment_logic import (
     NUMBER_OF_SEGMENTS,
@@ -11,7 +13,7 @@ from segment_logic import (
 from factory_simulation import run_factory_simulation
 
 
-DATA_FILE = Path("device_readings.csv")
+DATA_FILE = Path(__file__).resolve().with_name("device_readings.csv")
 
 
 def load_device_readings():
@@ -37,14 +39,11 @@ def main():
     print("31-SEGMENT COMMUNICATION MONITOR")
     print("=" * 40)
 
-    if DATA_FILE.exists() and DATA_FILE.stat().st_size > 0:
-        connections = load_device_readings()
-        print("Input: device_readings.csv")
-    else:
-        # Demonstration only; not real device data.
-        connections = expected_connections()
-        connections.remove((3, 2))
-        print("Input: simulated demo data (not a real device)")
+    run_factory_simulation()
+
+    connections = load_device_readings()
+
+    print("Input: FactorySimPy simulation telemetry")
 
     results = evaluate_segments(connections)
 
@@ -89,8 +88,7 @@ def main():
 
     print("\nSaved results to segment_results.csv")
 
-    # Run the discrete-event factory model.
-    run_factory_simulation()
+
 
 
 if __name__ == "__main__":
