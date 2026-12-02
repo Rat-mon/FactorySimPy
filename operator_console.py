@@ -1,4 +1,3 @@
-
 import csv
 import json
 from datetime import datetime
@@ -7,8 +6,13 @@ from pathlib import Path
 import streamlit as st
 
 
-RESULTS_FILE = Path("segment_results.csv")
-STATE_FILE = Path("alarm_state.json")
+BASE_DIR = Path(__file__).resolve().parent
+
+RESULTS_FILE = BASE_DIR / "segment_results.csv"
+PROCESS_FILE = BASE_DIR / "process_readings.csv"
+BASELINE_FILE = BASE_DIR / "process_baseline.csv"
+ALERTS_FILE = BASE_DIR / "alerts.json"
+STATE_FILE = BASE_DIR / "alarm_state.json"
 
 st.set_page_config(
     page_title="Operator Console",
@@ -17,60 +21,58 @@ st.set_page_config(
 )
 
 
-def load_results():
-    """Read the latest segment analysis."""
-    if not RESULTS_FILE.exists():
+def load_csv(file_path):
+    if not file_path.exists():
         return []
 
-    with RESULTS_FILE.open(
-        newline="", encoding="utf-8"
+    with file_path.open(
+        newline="",
+        encoding="utf-8"
     ) as file:
         return list(csv.DictReader(file))
 
 
+def load_alerts():
+    if not ALERTS_FILE.exists():
+        return []
+
+    with ALERTS_FILE.open(encoding="utf-8") as file:
+        data = json.load(file)
+
+    return data if isinstance(data, list) else data.get("alerts", [])
+
+
 def load_alarm_state():
-    """Load persistent alarms and event history."""
     if STATE_FILE.exists():
-        with STATE_FILE.open(
-            encoding="utf-8"
-        ) as file:
+        with STATE_FILE.open(encoding="utf-8") as file:
             return json.load(file)
 
     return {"active": {}, "events": []}
 
 
 def save_alarm_state(state):
-    """Save alarms so they survive console restarts."""
-    with STATE_FILE.open(
-        "w", encoding="utf-8"
-    ) as file:
+    with STATE_FILE.open("w", encoding="utf-8") as file:
         json.dump(state, file, indent=4)
 
 
 def log_event(state, event, segment, details):
     state["events"].append({
-        "time": datetime.now().isoformat(
-            timespec="seconds"
-        ),
+        "time": datetime.now().isoformat(timespec="seconds"),
         "event": event,
         "segment": segment,
         "details": details
     })
 
-    # Keep the most recent 500 events.
     state["events"] = state["events"][-500:]
 
 
 def update_alarms(results, state):
-    """Detect new faults and faults that have cleared."""
-
     current_failures = {}
 
     for row in results:
         if int(row["status"]) == 0:
             segment = int(row["segment"])
             missing = row["missing_connections"]
-
             signature = f"{segment}:{missing}"
 
             current_failures[signature] = {
@@ -81,7 +83,6 @@ def update_alarms(results, state):
     previous = state["active"]
     updated = {}
 
-    # Detect active and newly appearing faults.
     for signature, fault in current_failures.items():
 
         if signature in previous:
@@ -100,7 +101,6 @@ def update_alarms(results, state):
                 fault["details"]
             )
 
-    # Detect faults that have cleared.
     for signature, fault in previous.items():
 
         if signature not in current_failures:
@@ -117,20 +117,23 @@ def update_alarms(results, state):
 
 def main():
     st.title("Operator Console")
+
     st.caption(
         "Spine Factory Simulation | "
-        "Communication Monitoring System"
+        "Process and Communication Monitoring"
     )
 
-    if st.button("Refresh"):
+    if st.button("Reload Latest Results"):
         st.rerun()
 
-    results = load_results()
+    results = load_csv(RESULTS_FILE)
+    process_readings = load_csv(PROCESS_FILE)
+    alerts = load_alerts()
 
     if not results:
         st.warning(
             "No monitoring results found. "
-            "Run main.py to generate segment_results.csv."
+            "Run main.py to generate the monitoring files."
         )
         return
 
@@ -140,7 +143,6 @@ def main():
     passed = sum(
         int(row["status"]) == 1 for row in results
     )
-
     failed = len(results) - passed
 
     active_alarms = state["active"]
@@ -150,26 +152,120 @@ def main():
         for alarm in active_alarms.values()
     )
 
-    # SUMMARY
     st.subheader("System Overview")
 
-    col1, col2, col3, col4 = st.columns(4)
+    col1, col2, col3, col4, col5 = st.columns(5)
 
     col1.metric("Total Segments", len(results))
-    col2.metric("PASS", passed)
-    col3.metric("FAIL", failed)
-    col4.metric("Unacknowledged Alarms", unacknowledged)
+    col2.metric("Communication PASS", passed)
+    col3.metric("Communication FAIL", failed)
+    col4.metric("Process Alerts", len(alerts))
+    col5.metric("Unacknowledged Alarms", unacknowledged)
 
     st.divider()
 
-    # ALARM PANEL
-    st.subheader("Alarm Notification")
+    st.subheader("Process Anomaly Alerts")
+
+    if not BASELINE_FILE.exists():
+
+        st.warning(
+            "No known-good baseline is available. "
+            "Run main.py with --calibrate using a normal "
+            "simulation first."
+        )
+
+    elif alerts:
+
+        for alert in alerts:
+
+            with st.container(border=True):
+
+                st.error(
+                    alert["incident_class"].replace("_", " ")
+                )
+
+                st.write(
+                    f"Affected subsystem: "
+                    f"{alert['affected_subsystem']}"
+                )
+
+                st.write(
+                    f"Rule confidence score: "
+                    f"{alert['confidence']:.2f}"
+                )
+
+                st.write("Observed deviation")
+                st.json(alert["observed_deviation"])
+
+                st.write("Supporting evidence")
+                st.json(alert["evidence"])
+
+    else:
+
+        st.success(
+            "No process anomalies detected in the latest simulation."
+        )
+
+    st.divider()
+
+    st.subheader("Process Telemetry")
+
+    machine_readings = [
+        row for row in process_readings
+        if row["component_type"] == "machine"
+    ]
+
+    buffer_readings = [
+        row for row in process_readings
+        if row["component_type"] == "buffer"
+    ]
+
+    system_readings = [
+        row for row in process_readings
+        if row["component_type"] == "system"
+    ]
+
+    if machine_readings:
+
+        st.write("Machine Performance")
+
+        st.dataframe(
+            machine_readings,
+            use_container_width=True,
+            hide_index=True,
+        )
+
+    else:
+
+        st.info("No machine telemetry is available.")
+
+    if buffer_readings:
+
+        st.write("Buffer Occupancy")
+
+        st.dataframe(
+            buffer_readings,
+            use_container_width=True,
+            hide_index=True,
+        )
+
+    if system_readings:
+
+        st.write("Overall Production")
+
+        st.dataframe(
+            system_readings,
+            use_container_width=True,
+            hide_index=True,
+        )
+
+    st.divider()
+
+    st.subheader("Communication Alarms")
 
     if active_alarms:
 
-        for signature, alarm in list(
-            active_alarms.items()
-        ):
+        for signature, alarm in list(active_alarms.items()):
 
             with st.container(border=True):
 
@@ -179,22 +275,22 @@ def main():
                 )
 
                 st.write(
-                    f"Missing connection: "
-                    f"{alarm['details']}"
+                    f"Missing connection: {alarm['details']}"
                 )
 
                 if alarm["acknowledged"]:
+
                     st.info("Acknowledged by operator.")
 
                 else:
-                    st.warning(
-                        "Operator attention required."
-                    )
+
+                    st.warning("Operator attention required.")
 
                     if st.button(
                         "Acknowledge Alarm",
                         key=f"ack_{signature}"
                     ):
+
                         state["active"][signature][
                             "acknowledged"
                         ] = True
@@ -210,24 +306,26 @@ def main():
                         st.rerun()
 
     else:
-        st.success(
-            "No active communication alarms."
-        )
+
+        st.success("No active communication alarms.")
 
     st.divider()
 
-    # SEGMENT STATUS
     st.subheader("Segment Communication Status")
 
     for row in results:
+
         segment = int(row["segment"])
         status = int(row["status"])
 
         if status == 1:
+
             st.success(
                 f"Segment {segment:02} - PASS"
             )
+
         else:
+
             st.error(
                 f"Segment {segment:02} - FAIL | "
                 f"Missing: {row['missing_connections']}"
@@ -235,12 +333,12 @@ def main():
 
     st.divider()
 
-    # EVENT HISTORY
-    st.subheader("Evet History")
+    st.subheader("Communication Event History")
 
     if state["events"]:
 
         for event in reversed(state["events"][-50:]):
+
             st.write(
                 f"**{event['time']}** | "
                 f"{event['event']} | "
@@ -249,12 +347,12 @@ def main():
             )
 
     else:
-        st.info("No alarm events recorded.")
+
+        st.info("No communication events recorded.")
 
     st.caption(
-        "Alarm acknowledgment does not clear a fault. "
-        "A fault clears only when updated monitoring "
-        "results show that the communication has recovered."
+        "Reload Latest Results refreshes the files displayed "
+        "in this console. Run main.py to execute a new simulation."
     )
 
 
